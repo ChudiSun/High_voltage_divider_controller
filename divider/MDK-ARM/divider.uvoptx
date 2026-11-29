@@ -22,7 +22,7 @@
   </DaveTm>
 
   <Target>
-    <TargetName>Chuankou0</TargetName>
+    <TargetName>divider</TargetName>
     <ToolsetNumber>0x4</ToolsetNumber>
     <ToolsetName>ARM-ADS</ToolsetName>
     <TargetOption>

@@ -1,5 +1,6 @@
 # Keil MDK-ARM build outputs and user GUI state
-MDK-ARM/Chuankou0/
+divider/MDK-ARM/divider/
+Chuankou0/MDK-ARM/Chuankou0/
 *.uvguix.*
 *.o
 *.crf
