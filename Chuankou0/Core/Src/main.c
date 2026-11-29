@@ -18,6 +18,9 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "adc.h"
+#include "dma.h"
+#include "tim.h"
 #include "usart.h"
 #include "gpio.h"
 
@@ -26,6 +29,7 @@
 #include "string.h"
 #include "stdio.h"
 #include "stdlib.h"
+#include "adc_debug.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -57,7 +61,7 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-//·¢ËÍÎÄ±¾
+//å‘é€æ–‡æœ¬
 void HMI_send_string(char* name,char* showdata)
 {
 printf("%s=\"%s\"\xff\xff\xff",name,showdata);
@@ -89,53 +93,53 @@ void HMI_send_gb2312_string(char* name, uint8_t* gb2312_data, uint16_t data_len)
     
     HAL_UART_Transmit(&huart1, cmd_buffer, cmd_len, HAL_MAX_DELAY);
 }
-//·¢ËÍÊı×Ö
+//å‘é€æ•°å­—
 void HMI_send_number(char* name, int num)
 {
-    // ÕıÈ·£º¼ÓÓ¢ÎÄË«ÒıºÅ + 3¸ö\xFF½áÊø·û
+    // æ­£ç¡®ï¼šåŠ è‹±æ–‡åŒå¼•å· + 3ä¸ª\xFFç»“æŸç¬¦
     printf("%s=\"%d\"\xFF\xFF\xFF", name, num);
 }
-////·¢ËÍ¸¡µãÊı*100
+////å‘é€æµ®ç‚¹æ•°*100
 //void HMI_send_float(char* name,float num)
 //{
 //printf("%s=\"%d\"\xFF\xFF\xFF", name, (int)(num*100));
-//}Ã»ÓÃ
-// ·¢ËÍ¸¡µãÊıµ½HMI£¬±£Áô2Î»Ğ¡Êı£¨Ö§³ÖÏÔÊ¾Ğ¡Êıµã£©
+//}æ²¡ç”¨
+// å‘é€æµ®ç‚¹æ•°åˆ°HMIï¼Œä¿ç•™2ä½å°æ•°ï¼ˆæ”¯æŒæ˜¾ç¤ºå°æ•°ç‚¹ï¼‰
 void HMI_send_float2(char* name, float num)
 {
-    uint8_t cmd_buffer[64]; // »º³åÇø£¬×ã¹»´æ´¢"¿Ø¼şÃû=xx.xx\xff\xff\xff"
+    uint8_t cmd_buffer[64]; // ç¼“å†²åŒºï¼Œè¶³å¤Ÿå­˜å‚¨"æ§ä»¶å=xx.xx\xff\xff\xff"
     uint16_t cmd_len = 0;
 
-    // 1. Æ´½Ó¿Ø¼şÃû£¨±ÈÈç"t2"£©
-    while (*name != '\0' && cmd_len < sizeof(cmd_buffer) - 15) { // Áô×ãºóĞø×Ö·û¿Õ¼ä
+    // 1. æ‹¼æ¥æ§ä»¶åï¼ˆæ¯”å¦‚"t2"ï¼‰
+    while (*name != '\0' && cmd_len < sizeof(cmd_buffer) - 15) { // ç•™è¶³åç»­å­—ç¬¦ç©ºé—´
         cmd_buffer[cmd_len++] = *name++;
     }
 
-    // 2. Æ´½Ó"="ºÍ¸¡µãÊı£¨±£Áô2Î»Ğ¡Êı£¬×Ô¶¯Ìí¼ÓĞ¡Êıµã£©
- // ¼ÓÓ¢ÎÄË«ÒıºÅ£¨ÊÊÅäÒªÇóÑÏ¸ñµÄHMI£©
+    // 2. æ‹¼æ¥"="å’Œæµ®ç‚¹æ•°ï¼ˆä¿ç•™2ä½å°æ•°ï¼Œè‡ªåŠ¨æ·»åŠ å°æ•°ç‚¹ï¼‰
+ // åŠ è‹±æ–‡åŒå¼•å·ï¼ˆé€‚é…è¦æ±‚ä¸¥æ ¼çš„HMIï¼‰
 cmd_len += sprintf((char*)&cmd_buffer[cmd_len], "=\"%.2f\"", num); 
-    // ×¢£ºsprintf»á×Ô¶¯°Ñnum×ªÎª"xx.xx"¸ñÊ½µÄ×Ö·û´®£¬±ÈÈç2.34¡ú"2.34"
+    // æ³¨ï¼šsprintfä¼šè‡ªåŠ¨æŠŠnumè½¬ä¸º"xx.xx"æ ¼å¼çš„å­—ç¬¦ä¸²ï¼Œæ¯”å¦‚2.34â†’"2.34"
 
-    // 3. Æ´½ÓHMIÖ¸Áî½áÊø·û£¨3¸ö0xFF£©
+    // 3. æ‹¼æ¥HMIæŒ‡ä»¤ç»“æŸç¬¦ï¼ˆ3ä¸ª0xFFï¼‰
     cmd_buffer[cmd_len++] = 0xFF;
     cmd_buffer[cmd_len++] = 0xFF;
     cmd_buffer[cmd_len++] = 0xFF;
 
-    // 4. ·¢ËÍÖ¸Áî
+    // 4. å‘é€æŒ‡ä»¤
     HAL_UART_Transmit(&huart1, cmd_buffer, cmd_len, HAL_MAX_DELAY);
 }
 
 void HMI_switch_to_MODE2(void)
 {
-    // ÍêÕûÊ®Áù½øÖÆÖ¸Áî×Ö½ÚÁ÷£¨Ö±½Ó¹Ì»¯£¬ÎŞĞèÆ´½Ó£¬Ğ§ÂÊ×î¸ß£©
+    // å®Œæ•´åå…­è¿›åˆ¶æŒ‡ä»¤å­—èŠ‚æµï¼ˆç›´æ¥å›ºåŒ–ï¼Œæ— éœ€æ‹¼æ¥ï¼Œæ•ˆç‡æœ€é«˜ï¼‰
     uint8_t mode2_cmd[] = {
-        0x70, 0x61, 0x67, 0x65, 0x20,  // "page\""£¨Ö¸ÁîÇ°×º+×óË«ÒıºÅ£©
-        0x4D, 0x4F, 0x44, 0x45, 0x32,  // "MODE2"µÄGB2312±àÂë£¨ÓëASCIIÒ»ÖÂ£©
-                          // ÓÒË«ÒıºÅ
-        0xFF, 0xFF, 0xFF               // HMIÖ¸Áî½áÊø·û
+        0x70, 0x61, 0x67, 0x65, 0x20,  // "page\""ï¼ˆæŒ‡ä»¤å‰ç¼€+å·¦åŒå¼•å·ï¼‰
+        0x4D, 0x4F, 0x44, 0x45, 0x32,  // "MODE2"çš„GB2312ç¼–ç ï¼ˆä¸ASCIIä¸€è‡´ï¼‰
+                          // å³åŒå¼•å·
+        0xFF, 0xFF, 0xFF               // HMIæŒ‡ä»¤ç»“æŸç¬¦
     };
     
-    // ´®¿Ú·¢ËÍ£¨Ê¹ÓÃhuart1£¬ÓëÄãµÄÆäËûHMIº¯ÊıÒ»ÖÂ£©
+    // ä¸²å£å‘é€ï¼ˆä½¿ç”¨huart1ï¼Œä¸ä½ çš„å…¶ä»–HMIå‡½æ•°ä¸€è‡´ï¼‰
     HAL_UART_Transmit(&huart1, mode2_cmd, sizeof(mode2_cmd), HAL_MAX_DELAY);
 }
 /* USER CODE END 0 */
@@ -169,9 +173,13 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+  MX_DMA_Init();
+  MX_ADC1_Init();
+  MX_TIM3_Init();
   MX_USART1_UART_Init();
+  MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
-
+  ADC_Debug_Init();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -181,6 +189,7 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    ADC_Debug_Task();
   }
   /* USER CODE END 3 */
 }
@@ -193,6 +202,7 @@ void SystemClock_Config(void)
 {
   RCC_OscInitTypeDef RCC_OscInitStruct = {0};
   RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+  RCC_PeriphCLKInitTypeDef PeriphClkInit = {0};
 
   /** Initializes the RCC Oscillators according to the specified parameters
   * in the RCC_OscInitTypeDef structure.
@@ -222,11 +232,19 @@ void SystemClock_Config(void)
   {
     Error_Handler();
   }
+
+  PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_ADC;
+  PeriphClkInit.AdcClockSelection = RCC_ADCPCLK2_DIV6;
+  if (HAL_RCCEx_PeriphCLKConfig(&PeriphClkInit) != HAL_OK)
+  {
+    Error_Handler();
+  }
 }
 
 /* USER CODE BEGIN 4 */
 
 int fputc(int ch, FILE *f) {
+    (void)f;
     if (ch == '\n') {
         uint8_t cr = '\r';
         HAL_UART_Transmit(&huart1, &cr, 1, 500); 
