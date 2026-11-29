@@ -1,0 +1,24 @@
+# Keil MDK-ARM build outputs and user GUI state
+MDK-ARM/Chuankou0/
+*.uvguix.*
+*.o
+*.crf
+*.d
+*.axf
+*.bin
+*.hex
+*.htm
+*.lnp
+*.lst
+*.map
+*.sct
+*.dep
+*.build_log.htm
+*.iex
+*.bak
+*.scvd
+
+# IDE / OS
+.vscode/
+Thumbs.db
+Desktop.ini
