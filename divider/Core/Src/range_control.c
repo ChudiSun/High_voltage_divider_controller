@@ -225,7 +225,7 @@ uint8_t RangeControl_RequestRange(range_id_t req_range)
         return 0U;
     }
 
-    if ((now_ms - s_rc.last_switch_ms) < s_rc.cooldown_ms)
+    if (s_rc.switch_cnt > 0U && (now_ms - s_rc.last_switch_ms) < s_rc.cooldown_ms)
     {
         s_rc.last_fault = RANGE_FAULT_COOLDOWN;
         s_rc.rejected_cnt++;

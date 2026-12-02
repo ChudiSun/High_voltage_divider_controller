@@ -53,8 +53,8 @@
 - [ ] 接入独立 USB 转 TTL 模块（`PA2/PA3/G`），验证 `USART2` `115200 8N1` 打印与 `d` 指令 400 点 CSV 导出。
 
 ### B. M5 继电器续测与联机验收
-- [x] 确认继电器实际路数（3 路）与 `COM-H` 下 `IN` 悬空稳定释放，并实现 `range_control.h/.c`（`Code=31096`）。
-- [ ] 执行 Step 2 干跑测试（`dry_run = 1`）：在 `Watch 1` / `USART2` 下切换 `0/1/2/3`、触发故障、验证 `epoch` 与 `SETTLING` 期 `valid = 0`。
+- [x] 确认继电器实际路数（3 路）与 `COM-H` 下 `IN` 悬空稳定释放，并实现 `range_control.h/.c`（`Code=31100`）。
+- [x] 执行 Step 2 主机仿真干跑测试（`dry_run = 1` + HAL Mock）：验证状态机流转、`epoch`/`post_settle_drop` 丢块、`2ch` 错峰与 `3ch MBB` 时序、故障回落 `20 kV NC` 及 `49/50/51 Hz` RMS/测频全通过（并修复了首次切换误触发开机冷却的边界 Bug）。
 - [ ] 接线 `PB0/PB1`（独立 `3.3 V` 供 `DC+`、`DC-` 共地）执行 Step 3~4 台架联调：三档触点通断真值表、按 `RESET` 复位毛刺检查及示波器 $T_{op}/T_{bounce}/T_{rel}$ 实测。
 
 ### C. 下一阶段软件任务（M4）
