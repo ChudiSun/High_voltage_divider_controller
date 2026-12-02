@@ -33,7 +33,7 @@ volatile uint8_t         g_dbg_cmd_reset_stats = 0U;
 volatile uint8_t         g_dbg_rc_allow_lv     = 0U;
 volatile uint8_t         g_dbg_rc_table_ok     = 0U;
 volatile uint8_t         g_dbg_rc_dry_run      = 1U;
-volatile uint8_t         g_dbg_rc_topology     = 0U;
+volatile uint8_t         g_dbg_rc_topology     = 1U;
 volatile uint8_t         g_dbg_rc_req_range    = DBG_RC_REQ_IDLE;
 volatile uint8_t         g_dbg_rc_clear_fault  = 0U;
 volatile uint8_t         g_dbg_rc_fault_test   = 0U;
@@ -55,7 +55,7 @@ static uint8_t  s_fault_latched = 0U;
 static uint8_t s_prev_allow_lv  = 0U;
 static uint8_t s_prev_table_ok  = 0U;
 static uint8_t s_prev_dry_run   = 1U;
-static uint8_t s_prev_topology  = 0U;
+static uint8_t s_prev_topology  = 1U;
 
 static void copy_calib_snapshot(calib_cfg_t *dst)
 {
@@ -526,7 +526,8 @@ static void process_watch_commands(void)
         }
         else
         {
-            RangeControl_TriggerFault(RANGE_FAULT_INVALID_REQ);
+            /* Reject invalid code without latching FAULT (e.g. hex typo in Watch 1) */
+            (void)RangeControl_RequestRange((range_id_t)0xFFU);
         }
     }
 }

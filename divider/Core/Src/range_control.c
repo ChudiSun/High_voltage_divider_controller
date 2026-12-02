@@ -161,7 +161,7 @@ void RangeControl_Init(void)
     s_rc.state            = RANGE_STATE_INIT;
     s_rc.active_range     = RANGE_ID_LV_DIRECT;
     s_rc.target_range     = RANGE_ID_LV_DIRECT;
-    s_rc.topology         = RANGE_TOPO_3CH_FAILSAFE_MBB;
+    s_rc.topology         = RANGE_TOPO_3CH_ONEHOT_NO;
     s_rc.last_fault       = RANGE_FAULT_NONE;
     s_rc.range_epoch      = 1U;
     s_rc.dry_run          = 1U; /* Safe default: virtual simulation until hardware verified */

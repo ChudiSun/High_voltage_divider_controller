@@ -38,7 +38,7 @@ extern volatile uint8_t g_dbg_cmd_reset_stats; /* Write 1 to clear DMA stats (au
 extern volatile uint8_t g_dbg_rc_allow_lv;     /* Write 1 to unlock INIT -> READY */
 extern volatile uint8_t g_dbg_rc_table_ok;     /* Write 1 after truth-table verified */
 extern volatile uint8_t g_dbg_rc_dry_run;      /* 1=dry-run simulation, 0=drive PB0/PB1 (+PB15) */
-extern volatile uint8_t g_dbg_rc_topology;     /* 0=3ch fail-safe MBB(default), 1=3ch all-NO, 2=2ch cascade */
+extern volatile uint8_t g_dbg_rc_topology;     /* 0=3ch fail-safe MBB, 1=3ch all-NO(default), 2=2ch cascade */
 extern volatile uint8_t g_dbg_rc_req_range;    /* Write 0/1/2/3 or 5/10/20 to switch (auto-resets 0xFF) */
 extern volatile uint8_t g_dbg_rc_clear_fault;  /* Write 1 to clear FAULT (auto-clears) */
 extern volatile uint8_t g_dbg_rc_fault_test;   /* Write 1 to trigger FAULT -> 20kV NC (auto-clears) */
