@@ -87,7 +87,7 @@ static void print_help(void)
 
 static void print_result_line(const meas_result_t *res, const bsp_adc_stats_t *st)
 {
-    dbg_printf("[MEAS] seq=%lu src=%s min=%u max=%u mean=%.1f Vdc=%.4fV Vac=%.4fV Vout=%.4fV clip=%u ovr=%lu flt=0x%04X ok=%u\r\n",
+    dbg_printf("[MEAS] seq=%lu src=%s min=%u max=%u mean=%.1f Vdc=%.4fV Vac=%.4fV f=%.2fHz Vout=%.4fV clip=%u ovr=%lu flt=0x%04X ok=%u\r\n",
                (unsigned long)res->block_seq,
                (res->source == BSP_ADC_SRC_SIM) ? "SIM" : "ADC",
                res->min_code,
@@ -95,6 +95,7 @@ static void print_result_line(const meas_result_t *res, const bsp_adc_stats_t *s
                res->mean_code,
                res->mean_adc_v,
                res->rms_adc_ac_v,
+               res->freq_hz,
                res->rms_hv_v,
                res->clip_cnt,
                (unsigned long)st->overrun_cnt,

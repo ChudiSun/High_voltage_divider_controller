@@ -19,6 +19,7 @@ extern "C" {
 #define MEAS_CLIP_LOW_CODE     10U
 #define MEAS_CLIP_HIGH_CODE    4085U
 #define MEAS_CLIP_MIN_SAMPLES  2U
+#define MEAS_MIN_AC_PP_CODES   30U  /* ~24 mVpp threshold to report valid AC frequency */
 
 /* Fault bitmask */
 #define FAULT_NONE             0x0000U
@@ -51,6 +52,7 @@ typedef struct {
     float            mean_adc_v;
     float            rms_adc_ac_v;
     float            rms_hv_v;
+    float            freq_hz;
     uint16_t         fault_flags;
     uint8_t          valid;
 } meas_result_t;

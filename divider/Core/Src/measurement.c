@@ -1,7 +1,7 @@
 /**
   ******************************************************************************
   * @file    measurement.c
-  * @brief   AC RMS calculation, clipping/bias diagnostics, and SIM injection.
+  * @brief   AC RMS, frequency estimation, diagnostics, and SIM injection.
   ******************************************************************************
   */
 
@@ -10,6 +10,80 @@
 #include <string.h>
 
 #define MEAS_TWO_PI_F 6.283185307f
+
+static float estimate_frequency_and_window(const uint16_t *samples,
+                                           uint16_t        len,
+                                           double          mean_d,
+                                           uint16_t        min_d,
+                                           uint16_t        max_d,
+                                           float           fs_hz,
+                                           uint16_t       *first_idx_out,
+                                           uint16_t       *last_idx_out)
+{
+    uint16_t pp = max_d - min_d;
+    double hyst;
+    double low_thresh;
+    uint8_t armed = 0U;
+    uint16_t cross_cnt = 0U;
+    double first_t = 0.0;
+    double last_t  = 0.0;
+    uint16_t first_idx = 0U;
+    uint16_t last_idx  = 0U;
+
+    if (pp < MEAS_MIN_AC_PP_CODES || len < 4U || fs_hz <= 0.0f)
+    {
+        return 0.0f;
+    }
+
+    /* 10% peak-to-peak hysteresis prevents noise chatter near zero-crossing */
+    hyst = 0.10 * (double)pp;
+    if (hyst < 6.0)
+    {
+        hyst = 6.0;
+    }
+    low_thresh = mean_d - hyst;
+
+    for (uint16_t i = 0U; i < len; i++)
+    {
+        double cur = (double)samples[i];
+        if (cur < low_thresh)
+        {
+            armed = 1U;
+        }
+        else if (armed != 0U && i > 0U && cur >= mean_d)
+        {
+            double prev = (double)samples[i - 1U];
+            if (prev < mean_d && cur > prev)
+            {
+                double frac    = (mean_d - prev) / (cur - prev);
+                double t_cross = (double)(i - 1U) + frac;
+                if (cross_cnt == 0U)
+                {
+                    first_t   = t_cross;
+                    first_idx = i;
+                }
+                last_t   = t_cross;
+                last_idx = i;
+                cross_cnt++;
+                armed    = 0U;
+            }
+        }
+    }
+
+    if (cross_cnt < 2U || last_t <= first_t)
+    {
+        return 0.0f;
+    }
+
+    if (cross_cnt >= 3U && first_idx_out != NULL && last_idx_out != NULL &&
+        last_idx > (uint16_t)(first_idx + 16U))
+    {
+        *first_idx_out = first_idx;
+        *last_idx_out  = last_idx;
+    }
+
+    return (float)(((double)(cross_cnt - 1U) * (double)fs_hz) / (last_t - first_t));
+}
 
 void Measurement_InitDefaultCalib(calib_cfg_t *cal)
 {
@@ -39,6 +113,8 @@ void Measurement_ProcessBlock(const bsp_adc_block_t *blk,
     uint16_t min_d  = 4095U;
     uint16_t max_d  = 0U;
     uint16_t clip_cnt = 0U;
+    uint16_t win_start = 0U;
+    uint16_t win_end   = 0U;
     double n;
     double mean_d;
     double var_d;
@@ -62,7 +138,7 @@ void Measurement_ProcessBlock(const bsp_adc_block_t *blk,
     out->cmd_range   = blk->cmd_range;
     out->source      = blk->source;
 
-    /* Single-pass integer accumulation in ADC code domain (no float inside loop) */
+    /* Pass 1: full-block integer accumulation for DC mean, extremes & clipping */
     for (uint16_t i = 0U; i < blk->len; i++)
     {
         uint16_t d = blk->samples[i];
@@ -84,7 +160,37 @@ void Measurement_ProcessBlock(const bsp_adc_block_t *blk,
 
     n      = (double)blk->len;
     mean_d = (double)sum_d / n;
-    var_d  = ((double)sum_d2 / n) - (mean_d * mean_d);
+
+    /* Frequency estimation via interpolated zero-crossings */
+    out->freq_hz = estimate_frequency_and_window(blk->samples,
+                                                 blk->len,
+                                                 mean_d,
+                                                 min_d,
+                                                 max_d,
+                                                 (float)BSP_ADC_SAMPLE_RATE_HZ,
+                                                 &win_start,
+                                                 &win_end);
+
+    /* Align RMS window to full integer cycles when clean periodic AC is present */
+    if (clip_cnt < MEAS_CLIP_MIN_SAMPLES && win_end > win_start)
+    {
+        uint32_t win_sum_d  = 0U;
+        uint64_t win_sum_d2 = 0ULL;
+        for (uint16_t i = win_start; i < win_end; i++)
+        {
+            uint16_t d = blk->samples[i];
+            win_sum_d  += (uint32_t)d;
+            win_sum_d2 += (uint64_t)d * (uint64_t)d;
+        }
+        n      = (double)(win_end - win_start);
+        mean_d = (double)win_sum_d / n;
+        var_d  = ((double)win_sum_d2 / n) - (mean_d * mean_d);
+    }
+    else
+    {
+        var_d = ((double)sum_d2 / n) - (mean_d * mean_d);
+    }
+
     if (var_d < 0.0)
     {
         /* Clamp tiny negative rounding noise near zero variance */
