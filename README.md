@@ -52,10 +52,14 @@ High_voltage_divider/
 ### 2. 继电器模块（已核对实物：`SRD-03VDC-SL-C` 3.3 V 版本）
 * **关键确认**：实物蓝色继电器型号为 **`SRD-03VDC-SL-C`**（3 V 线圈，非 5 V `05VDC`），已离线验证高/低电平触发均可在 `3.3 V` 下可靠动作。
 * **供电与触发规则**：
-  * **`DC+` / `DC-`**：固定接 **外部独立 `3.3 V` 稳压电源**（**严禁接 5 V**，会过压损坏线圈；也不要从核心板 `3.3V` 脚取电以免大电流拉垮 `VDDA`），只将 `DC-` 与核心板 **`G (GND)`** 共地。
-  * **触发跳线**：推荐固定插 **`COM — H`（高电平触发）**，`IN = 0 V` 释放（`COM–NC` 导通），`IN = 3.3 V` 吸合（`COM–NO` 导通）。
-  * **MCU 控制脚**：因模块本身工作在 `3.3 V` 无 5 V 倒灌风险，3 路分别接 **`PB0`（丝印 `B0`、`K1` 管 20 kV）**、**`PB1`（丝印 `B1`、`K2` 管 10 kV）**、**`PB15`（丝印 `B15`、`K3` 管 5 kV）**；固件默认处于 **`dry_run = 1`**（虚拟仿真不输出电平），确认真值表并解锁后才会驱动物理 GPIO。
-  * **三路一档独立触点规划（当前默认 `RANGE_TOPO_3CH_ONEHOT_NO`, `topo = 1`）**：三路继电器 **`COM` 端并联接 `V_DIV`**，各管一路常开端——**`K1.NO → L20 (20 kV)`**、**`K2.NO → L10 (10 kV)`**、**`K3.NO → L5 (5 kV)`**；工作切档采用 **MBB 先通后断** 错峰 15 ms，过渡期绝不开路。*(安全注意：`topo = 1` 模式下断电/复位/故障全释放时三路 `NO` 会同时断开，仅供低压台架联调；将来正式接入高压前须将 `K1` 改接 `NC` 并切回 `topo = 0` `RANGE_TOPO_3CH_FAILSAFE_MBB` 以保证掉电自动回落 `20 kV`。)*
+  * **`DC+` / `DC-`**：固定接 **外部独立 `3.3 V` 稳压电源**（**严禁接 5 V**，会过压损坏线圈；也不要从核心板 `3.3V` 脚取电以免大电流拉垮 `VDDA`）。**外部 `3.3 V` 电源 `GND`（`DC-`）必须与核心板 `G (GND)` 严格共地**——台架实测已证实若未共地，悬空漏电流会导致另两路红灯微亮且 `NO–COM` 误导通，共地后彻底消除。
+  * **触发跳线**：固定插 **`COM — H`（高电平触发）**，已实测 `IN = 0 V` 或完全悬空时红灯灭、`COM–NC` 导通、`COM–NO` 断开；`IN = 3.3 V` 时红灯亮、`COM–NO` 导通。
+  * **MCU 控制脚与对应档位**：3 路直接由 STM32 `3.3 V` 推挽输出驱动（`GPIO_SPEED_FREQ_LOW`，`MX_GPIO_Init()` 先预设低电平再配置输出，实测上电与 `RESET` 复位全程无误吸合毛刺）：
+    * **`PB0`**（丝印 `B0`）→ **`K1 IN`**（**`20 kV`** 主通道）
+    * **`PB1`**（丝印 `B1`）→ **`K2 IN`**（**`10 kV`** 通道）
+    * **`PB15`**（丝印 `B15`）→ **`K3 IN`**（**`5 kV`** 通道）
+    * 固件开机默认处于 **`dry_run = 1`**（虚拟仿真不输出电平），解锁 `allow_lv = 1`、`table_ok = 1` 且置 `dry_run = 0` 后方才驱动物理引脚。
+  * **三路一档独立触点规划（当前默认 `RANGE_TOPO_3CH_ONEHOT_NO`, `topo = 1`）**：当前台架三路 **`COM` 并联接 `V_DIV`**、各自使用常开端——**`K1.NO → L20 (20 kV)`**、**`K2.NO → L10 (10 kV)`**、**`K3.NO → L5 (5 kV)`**；向 `g_dbg_rc_req_range` 依次输入 `1` (`5 kV`)、`2` (`10 kV`)、`3` (`20 kV`) 时，对应 **`K3 → K2 → K1`** 依次独亮且其余两路全灭，工作切档采用 **MBB 先通后断** 错峰 15 ms。*(安全注意：`topo = 1` 模式下断电/复位/故障全释放时三路 `NO` 会同时断开，仅供当前无高压台架调试；将来正式接入高压前须将 `K1` 改接 `NC` 并切回 `topo = 0` `RANGE_TOPO_3CH_FAILSAFE_MBB` 以保证掉电自动回落 `20 kV`。)*
 
 ---
 
@@ -83,7 +87,7 @@ High_voltage_divider/
    * 进入 Debug 运行后勾选 **`View -> Periodic Window Update`**，右键取消勾选 `Hexadecimal Display`。
    * **观测变量**：`g_dbg_last_meas`（实时结果含 `freq_hz`）、`g_dbg_adc_stats`（DMA 统计与 `vdda_vrefint_mv`）、`g_dbg_range_status`（继电器状态机、`epoch`、`dry_run`、`K1/K2/K3`、动作计数）、`g_dbg_cycle_preview[40]`（1 个 50 Hz 周期码值）、`g_dbg_sim_sine`、`g_dbg_sim_clipped`、`g_dbg_live_tick_ms`。
    * **ADC 交互控制**：`g_dbg_cal`（改 `vref_v` 或开关 `check_bias_drift`）、`g_dbg_cmd_vrefint`、`g_dbg_cmd_sim`、`g_dbg_cmd_pause`、`g_dbg_cmd_reset_stats`（写 `1` 触发）。
-   * **继电器切换控制**：`g_dbg_rc_allow_lv`（写 `1` 解锁 `INIT→READY`）、`g_dbg_rc_table_ok`（写 `1` 签核真值表）、`g_dbg_rc_dry_run`（`1=干跑`，`0=物理驱动`）、`g_dbg_rc_req_range`（写 `0/1/2/3` 或 `5/10/20` 切档）、`g_dbg_rc_fault_test` / `g_dbg_rc_clear_fault`。
+   * **继电器切换控制**：`g_dbg_rc_allow_lv`（写 `1` 解锁 `INIT→READY`）、`g_dbg_rc_table_ok`（写 `1` 签核真值表）、`g_dbg_rc_dry_run`（`1=干跑`，`0=物理驱动`）、`g_dbg_rc_req_range`（单次触发邮箱，写入后 `<1 ms` 自动被固件消费并清回 `0xFF`；建议直接写 **`0`=`LV` / `1`=`5kV` / `2`=`10kV` / `3`=`20kV`**，十进制与十六进制通用，若取消 `Hexadecimal Display` 也可写 `5/10/20`）、`g_dbg_rc_fault_test` / `g_dbg_rc_clear_fault`。*(注：Keil 进 `Ctrl+F5` 调试前需先按 `F8` Download 烧录，进调试后按 `F5` 运行。)*
 2. **`USART2` 串口控制台（`115200 8N1`，需 USB 转 TTL）**：
    * **ADC 指令**：`h`/`?` 帮助、`m` 切换速率（1 Hz / 0.2 s / 静音）、`d` 导出 400 点 CSV、`s` `SIM` 自检、`b` 开关偏置检查、`v` 测 `VREFINT`、`p` 暂停/恢复、`r` 清零计数。
    * **切档指令**：`t` 解锁/锁定低压测试、`y` 切换 `DRY`/`REAL GPIO`、`0/1/2/3` 请求切 `LV/5kV/10kV/20kV`、`x` 注入故障回落 `20kV NC`、`c` 清除故障。
