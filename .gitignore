@@ -23,3 +23,7 @@ Chuankou0/MDK-ARM/Chuankou0/
 .vscode/
 Thumbs.db
 Desktop.ini
+
+# Local binary utilities (keep third-party executables out of git)
+tools/
+

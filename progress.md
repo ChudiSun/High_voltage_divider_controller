@@ -1,6 +1,7 @@
 # 开发进度记录 (`progress.md`)
 
 > 对应上位计划：`../开发文档/STM32开发计划.docx`（目标平台：`STM32F103C8T6`）  
+> 详细调试流水：`../开发文档/开发日志/2026-12-02_ADC与烧录联调日志.md`  
 > 记录原则：严格区分**软件/配置就绪**与**硬件台架实测通过**，未上板实测项不得标注已验收。
 
 ---
@@ -9,10 +10,10 @@
 
 | 阶段 | 内容摘要 | 软件/配置状态 | 硬件实测状态 | 备注 |
 | :--- | :--- | :--- | :--- | :--- |
-| **M0** | 资料核对与接线确认 | 资料已审阅 | **待实物签核** | 需核对核心板稳压/排针、继电器路数与3.3 V兼容 |
-| **M1** | 最小系统、时钟与 `USART2` 日志 | **已完成** | **待上板验证** | `SYSCLK=72 MHz`、`PC13` 心跳、`USART2` 115200 日志已就绪 |
-| **M2** | `PA0` 直流 ADC + `TIM3` DMA 采集 | **已完成** | **待台架实测** | `ADC1` (12 MHz, 71.5 cyc) + `TIM3_TRGO` (2 kS/s) + `DMA1_Ch1` 循环 |
-| **M3** | 400 点 RMS 算法、`SIM` 注入与诊断 | **已完成** | **待信号源实测** | 64 位整型方差 RMS、削顶/偏置/覆盖检测、`PB12` 节拍脚、`USART2` CSV |
+| **M0** | 资料核对与接线确认 | **核心板已完成** | **核心板已确认**（F103 `源地工作室`）；屏/继电器待核 | 已排除 F030 图纸混放差异，`A0/A2/A3/A9/A10/B12/C13/G` 全对齐 |
+| **M1** | 最小系统、ST-LINK 烧录与调试通道 | **已完成** | **ST-LINK 烧录与 Watch 1 已实测通过**；`USART2` 待接 TTL | ST-LINK WinUSB 驱动已安装；板载 USB 口无 CDC 不可作串口 |
+| **M2** | `PA0` ADC1 + `TIM3` (2 kS/s) + `DMA1` | **已完成** | **DMA 连续采块实测通过**（`block_seq > 3300`）；`PB12`/直流三点待补测 | `12 MHz` ADCCLK + `71.5` 周期 + 800 点循环双半缓冲 |
+| **M3** | RMS 算法、测频、削顶诊断与 `SIM` | **已完成** | **`1 Vpp + 1.65 V` 正弦与削顶告警已实测通过**；多点梯度/频率测试待补 | 新增 `freq_hz`（滞回过零线性插值）与整周期 RMS 对齐 |
 | **M4** | 淘晶驰串口屏双向通信 (`USART1`) | 仅保留基础发送函数 | **待开发** | 需实现 256 B 环形缓冲、`65` 触摸弹起帧解析、限频非阻塞刷新 |
 | **M5** | 继电器低压独立验证与控制表 | `PB0/PB1` 未使能 | **待实物验证** | 控制真值表及 3.3 V 接口兼容确认前保持禁用 |
 | **M6** | 低压台架整合联调（30 min 跑机） | 未开始 | 未开始 | 依赖 M2~M5；需 `range_epoch` 与 `SETTLING` 丢块联动 |
@@ -23,31 +24,29 @@
 ## 2. 已完成事项流水日志
 
 ### 2026-11-29
-1. **Git 仓库初始化与基线存档（`ef3ac4c`）**
-   - 在 `High_voltage_divider` 建立 Git 仓库并添加 `.gitignore`，提交原始 `Chuankou0` 工程基线。
-2. **`STM32开发计划.docx` 审查与工程改造（`bbbf46c`）**
-   - 修复原工程 `RCC.ADCFreqValue=36000000` 超出 F103 `14 MHz` 上限的隐患，改为 `RCC_ADCPCLK2_DIV6`（`12 MHz`）。
-   - 修复原 Keil 工程选用本机未安装的 AC5 (`ARMCC`) 导致构建中止的问题，切换为 `ARMCLANG V6.22` (`uAC6=1`)。
-   - 提取并补全匹配的 `STM32F1xx_HAL_Driver`（`hal_adc`, `hal_adc_ex`, `hal_tim`, `hal_tim_ex`）。
-   - 更新 `.ioc` 并完成 `dma.c`、`adc.c`、`tim.c`、`usart.c`（新增 `USART2` 115200）、`gpio.c`（`PC13`, `PB12`）、`stm32f1xx_it.c`。
-   - 新增模块化驱动与算法：
-     - `bsp_adc.h/.c`：800 点双半缓冲循环 DMA、`PB12` 200 ms 节拍翻转、无撕裂 `BSP_ADC_PollBlock`、`VREFINT` 自检估算 $V_{DDA}$。
-     - `measurement.h/.c`：64 位整型单遍 RMS、削顶/偏置/覆盖/epoch 检查、`SIM` 波形注入。
-     - `adc_debug.h/.c`：`USART2` 轻量调试控制台（支持 `h/m/d/s/b/v/p/r` 指令与 400 点 CSV 导出）。
-   - Keil `ARMCLANG V6.22` 构建结果：`0 Error(s), 0 Warning(s)`，`Code=24292 RO-data=1344 RW-data=20 ZI-data=4708`。
-3. **工程重命名与 Harness 框架建立**
-   - 将工程目录、`.ioc`、`.uvprojx`、`.uvoptx`、`DebugConfig`、`RTE` 等统一重命名为 **`divider`**，清除旧 `Chuankou0` 构建产物。
-   - 建立 `README.md`、`AGENTS.md`、`.agent/rules/`、`.agent/workflows/` 与 `progress.md`。
+1. **Git 仓库初始化与基线存档（`ef3ac4c`）**：在 `High_voltage_divider` 建立 Git 仓库并存档原 `Chuankou0` 基线。
+2. **ADC1 + TIM3 + DMA + USART2 架构落地（`bbbf46c`）**：修正 `ADCPRE` 36 MHz → 12 MHz，切换 Keil 至 `ARMCLANG V6.22`，实现 `bsp_adc`、`measurement`、`adc_debug`。
+3. **重命名与 Harness 框架建立（`3675267`）**：工程统一重命名为 `divider`，建立 `README.md`、`AGENTS.md`、`.agent/` 与 `progress.md`。
+
+### 2026-12-02
+1. **ST-LINK 烧录链路打通**：解决 `Code 28` 驱动未安装与 `cannot enter debug mode` 问题，完成真实 F103 核心板（IDCODE `0x1BA01477`）首次烧录。
+2. **核心板接线与 USB 问题排查**：排查出板载 USB `Code 43 (VID_0000)` 系未开启 USB CDC 所致，并对照源地工作室 F030/F103 原理图确认 F103 实物排针定义。
+3. **Keil `Watch 1` 在线调试增强（`488c26e`）**：新增 `g_dbg_last_meas`、`g_dbg_adc_stats`、`g_dbg_cal`、`g_dbg_cycle_preview[40]` 及可写命令标志，不依赖 USB 转 TTL 即可实时调测，编译 `0 Error, 0 Warning`。
+4. **信号发生器首轮上板实测**：
+   - 验证了无正偏置/悬空时的削顶告警与安全屏蔽逻辑（`fault_flags = 2`, `valid = 0`）；
+   - 验证了 **`1 Vpp` + `+1.65 V` 偏置正弦波** 正常采集（`clip_cnt = 0`, `fault_flags = 0`, `valid = 1`, `rms_adc_ac_v = 0.3612 V`）。
+5. **软件测频与整周期 RMS 对齐（`fa5a790`）**：新增 `freq_hz`（支持约 `10~250 Hz`，`15~150 Hz` 高精度），消除非 50 Hz 频偏截断误差，编译 `0 Error, 0 Warning`（`Code=28084 RO-data=1352 RW-data=20 ZI-data=4940`）。
 
 ---
 
-## 3. 下一步待办（硬件台架实测 & 后续开发）
+## 3. 下一步待办（硬件台架补测 & 后续开发）
 
-### A. 硬件台架验证（按 `.agent/workflows/adc-bench-bringup.md` 执行）
-- [ ] **M1**：ST-LINK 烧录 `divider/MDK-ARM/divider/divider.hex`，验证 `PC13` 心跳灯及 `USART2`（115200 8N1）开机横幅与 `'s'` 指令 `SIM` 自检。
-- [ ] **M2a**：示波器/逻辑分析仪测量 **`PB12`** 方波脉宽，确认严格为 `200.0 ms`（`2.000 kS/s`）。
-- [ ] **M2b**：`10 kΩ` 电位器输入 `0.50 V / 1.65 V / 2.80 V` 直流三点实测，记录万用表值、ADC 均值码与误差（目标 $\le \max(20\text{ mV}, 2\%)$）。
-- [ ] **M3b**：函数发生器（High-Z, 50 Hz, +1.65 V 偏置）输入 `0.5 / 1.0 / 2.0 Vpp` 正弦波，使用 `'d'` 导出 CSV 对比参考仪器（目标 $\le 2\%$）；补充 `49 / 51 Hz` 频偏测试。
+### A. M2/M3 硬件台架补测
+- [ ] 用万用表实测核心板 `3.3V (VDDA)` 对 `G` 电压并对照 `g_dbg_adc_stats.vdda_vrefint_mv`，将实测值写入 `g_dbg_cal.vref_v` 后复测 `1 Vpp` 精度。
+- [ ] 示波器/逻辑分析仪测量 **`PB12`** 方波脉宽，确认严格为 `200.0 ms`（`2.000 kS/s`）。
+- [ ] 直流三点复核（`0.50 V / 1.65 V / 2.80 V`，目标 $\le \max(20\text{ mV}, 2\%)$）。
+- [ ] 交流梯度复测（`+1.65 V` 偏置下 `0.5 Vpp / 1.0 Vpp / 2.0 Vpp`）及多频点测试（`49 / 50 / 51 / 100 Hz`）验证 `freq_hz` 与整周期 RMS。
+- [ ] 接入独立 USB 转 TTL 模块（`PA2/PA3/G`），验证 `USART2` `115200 8N1` 打印与 `d` 指令 400 点 CSV 导出。
 
 ### B. 下一阶段软件任务（M4 / M5）
 - [ ] 将 `main.c` 中阻塞式 `HAL_UART_Transmit(..., HAL_MAX_DELAY)` 替换为非阻塞/限频 `hmi` 模块。
@@ -56,8 +55,9 @@
 
 ---
 
-## 4. 实测数据记录表（待上板填写）
+## 4. 台架实测数据记录表
 
-| 日期 | 阶段 | 实测 `VDDA` (mV) | 输入条件与参考仪器 | MCU 输出 (`Vdc` / `Vac`) | 误差 | 结论 / CSV 文件 |
+| 日期 | 阶段 | 实测 `VDDA` (mV) | 输入条件与接线 | MCU Watch 1 输出 | 偏差 / 说明 | 结论 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| *待测* | M2b / M3b | — | — | — | — | — |
+| 2026-12-02 | M3 异常保护 | 未测（默认 3300） | 无正偏置/悬空耦合至 `A0/G` | `seq=2582`, `min=0`, `max=631`, `clip=204`, `Vdc=0.1601V`, `Vac=0.1951V`, `flt=2`, `ok=0` | 负半周被钳位至 0，正确触发 `FAULT_CLIPPING` 并屏蔽输出 | 告警逻辑正常 |
+| 2026-12-02 | M3 交流初测 | 未测（默认 3300） | 信号发生器 `1 Vpp` + `1.65 V` 偏置接 `A0/G` | `seq=3324`, `min=1473`, `max=2746`, `clip=0`, `mean=2108.95`, `Vdc=1.6995V`, `Vac=0.3612V`, `flt=0`, `ok=1` | `Vdc +3.0%`、`Vac +2.16%`（理论 `0.3536 V`），推测实际 `VDDA < 3.300 V`，待万用表核实 | 初测通过（待核 `VDDA`） |
