@@ -54,8 +54,8 @@ High_voltage_divider/
 * **供电与触发规则**：
   * **`DC+` / `DC-`**：固定接 **外部独立 `3.3 V` 稳压电源**（**严禁接 5 V**，会过压损坏线圈；也不要从核心板 `3.3V` 脚取电以免大电流拉垮 `VDDA`），只将 `DC-` 与核心板 **`G (GND)`** 共地。
   * **触发跳线**：推荐固定插 **`COM — H`（高电平触发）**，`IN = 0 V` 释放（`COM–NC` 导通），`IN = 3.3 V` 吸合（`COM–NO` 导通）。
-  * **MCU 控制脚**：因模块本身工作在 `3.3 V` 无 5 V 倒灌风险，沿用原计划预留脚 **`PB0`（丝印 `B0`、`K1`）与 `PB1`（丝印 `B1`、`K2`）**，并预留第 3 路 **`PB15`（丝印 `B15`、`K3`）**；固件默认处于 **`dry_run = 1`**（虚拟仿真不输出电平），确认真值表并解锁后才会驱动物理 GPIO。
-  * **三档 Fail-Safe 触点规划（2×SPDT 级联）**：`K1.COM` 接 `V_DIV`，`K1.NC → L20 (20 kV)`、`K1.NO → K2.COM`；`K2.NC → L10 (10 kV)`、`K2.NO → L5 (5 kV)`。线圈全释放（掉电/复位）时默认回落至最安全的 `20 kV` 档。
+  * **MCU 控制脚**：因模块本身工作在 `3.3 V` 无 5 V 倒灌风险，3 路分别接 **`PB0`（丝印 `B0`、`K1` 管 20 kV）**、**`PB1`（丝印 `B1`、`K2` 管 10 kV）**、**`PB15`（丝印 `B15`、`K3` 管 5 kV）**；固件默认处于 **`dry_run = 1`**（虚拟仿真不输出电平），确认真值表并解锁后才会驱动物理 GPIO。
+  * **三路一档独立触点规划（默认 `RANGE_TOPO_3CH_FAILSAFE_MBB`）**：三路继电器 **`COM` 端并联接 `V_DIV`**，各管一路支路——**`K1.NC → L20 (20 kV)`**（掉电/复位/故障全释放时自动回落 `20 kV` 最高耐压档！）、**`K2.NO → L10 (10 kV)`**、**`K3.NO → L5 (5 kV)`**；6 种切档路径全采用 **MBB 先通后断** 错峰 15 ms，过渡瞬间绝不开路。（另提供可选 `g_dbg_rc_topology=1` 全 `NO` 独热模式供纯低压桌面直观看灯。）
 
 ---
 
@@ -90,7 +90,7 @@ High_voltage_divider/
 
 ### 5. 继电器档位控制状态机（`range_control.c`）—— **已实现**
 * **6 状态非阻塞状态机**：`INIT → READY → SWITCHING → SETTLING → MEASURING → FAULT`，不阻塞 `BSP_ADC_PollBlock()`。
-* **双重安全门禁与防毛刺**：`gpio.c` 先预置 `PB0/PB1/PB15` 为低电平（`COM-H` 不动作）再配 `GPIO_SPEED_FREQ_LOW`；默认 `dry_run = 1` 且未签核 `table_verified` 时禁止驱动物理 GPIO；支持 `2×SPDT` 级联分步切档（先放 `K1` 回 `20 kV NC` 或先预置 `K2` 再吸 `K1`）以及可选 `3` 路 `MBB` 并联模式；记录 `coil_ops[3]` 触点寿命计数。
+* **双重安全门禁与防毛刺**：`gpio.c` 先预置 `PB0/PB1/PB15` 为低电平（`COM-H` 不动作）再配 `GPIO_SPEED_FREQ_LOW`；默认 `dry_run = 1` 且未签核 `table_verified` 时禁止驱动物理 GPIO；默认 `3` 路 Fail-Safe MBB（`20/10/5 kV` 一路对应一档，切换先通后断 overlap `15 ms`），并兼容全 `NO` 独热（`topo=1`）与 `2×SPDT` 级联（`topo=2`）；记录 `coil_ops[3]` 触点寿命计数。
 * **DMA `epoch` 丢块联动**：切档时立即置 `settling = 1`（`valid = 0`），`SETTLING` 到期退出时调用 `BSP_ADC_FlushPending()` 并强制丢弃首块跨越边界的在途半缓冲。
 
 ### 6. 待接入模块（M4）

@@ -1,7 +1,7 @@
 /**
   ******************************************************************************
   * @file    range_control.c
-  * @brief   Relay range-switching FSM with dry_run simulation and epoch sync.
+  * @brief   Relay range-switching FSM with 3-relay MBB, dry_run, and epoch sync.
   ******************************************************************************
   */
 
@@ -19,30 +19,52 @@ typedef struct {
 static range_status_t s_rc;
 static uint8_t        s_switch_step = 0U;
 
-/* 2xSPDT cascade truth table (default, PB0=K1, PB1=K2, NC=20kV fail-safe) */
-static const coil_pattern_t s_cascade_table[4] = {
+/*
+ * Default 3-relay fail-safe MBB truth table (1 relay per branch):
+ *   K1(PB0)  wired on NC -> L20 (0 = 20 kV CONNECTED, 1 = 20 kV disconnected)
+ *   K2(PB1)  wired on NO -> L10 (1 = 10 kV CONNECTED, 0 = 10 kV disconnected)
+ *   K3(PB15) wired on NO -> L5  (1 =  5 kV CONNECTED, 0 =  5 kV disconnected)
+ * Power-off / reset / fault (0,0,0) guarantees L20 (20 kV) remains connected.
+ */
+static const coil_pattern_t s_3ch_failsafe_table[4] = {
+    { 0U, 0U, 0U }, /* RANGE_ID_LV_DIRECT: K1=0(NC=20kV), K2=0, K3=0 */
+    { 1U, 0U, 1U }, /* RANGE_ID_5KV:       K1=1(off), K2=0(off), K3=1(on) */
+    { 1U, 1U, 0U }, /* RANGE_ID_10KV:      K1=1(off), K2=1(on),  K3=0(off) */
+    { 0U, 0U, 0U }  /* RANGE_ID_20KV:      K1=0(on),  K2=0(off), K3=0(off) */
+};
+
+/*
+ * Optional 3-relay all-NO one-hot MBB table (LV bench testing only, 1 LED per range):
+ *   K1(PB0).NO=20kV, K2(PB1).NO=10kV, K3(PB15).NO=5kV
+ *   Warning: all coils OFF (0,0,0) leaves all 3 branches open; do NOT use with HV.
+ */
+static const coil_pattern_t s_3ch_onehot_no_table[4] = {
+    { 0U, 0U, 0U }, /* RANGE_ID_LV_DIRECT: all OFF */
+    { 0U, 0U, 1U }, /* RANGE_ID_5KV:       K3=1 */
+    { 0U, 1U, 0U }, /* RANGE_ID_10KV:      K2=1 */
+    { 1U, 0U, 0U }  /* RANGE_ID_20KV:      K1=1 */
+};
+
+/* Legacy 2xSPDT cascade truth table (PB0=K1, PB1=K2, K3=0) */
+static const coil_pattern_t s_2ch_cascade_table[4] = {
     { 0U, 0U, 0U }, /* RANGE_ID_LV_DIRECT: coils OFF */
     { 1U, 1U, 0U }, /* RANGE_ID_5KV:       K1=1, K2=1 */
     { 1U, 0U, 0U }, /* RANGE_ID_10KV:      K1=1, K2=0 */
     { 0U, 0U, 0U }  /* RANGE_ID_20KV:      K1=0, K2=0 (NC default) */
 };
 
-/* Optional 3-relay MBB parallel-shunt truth table (PB0=K1, PB1=K2, PB15=K3) */
-static const coil_pattern_t s_mbb_3ch_table[4] = {
-    { 0U, 0U, 0U }, /* RANGE_ID_LV_DIRECT: coils OFF */
-    { 0U, 0U, 1U }, /* RANGE_ID_5KV:       K3=1 */
-    { 0U, 1U, 0U }, /* RANGE_ID_10KV:      K2=1 */
-    { 0U, 0U, 0U }  /* RANGE_ID_20KV:      NC base / all OFF */
-};
-
 static coil_pattern_t get_target_pattern(range_topo_t topo, range_id_t r)
 {
     uint8_t idx = ((uint8_t)r <= (uint8_t)RANGE_ID_20KV) ? (uint8_t)r : (uint8_t)RANGE_ID_20KV;
-    if (topo == RANGE_TOPO_3CH_MBB_SHUNT)
+    if (topo == RANGE_TOPO_3CH_ONEHOT_NO)
     {
-        return s_mbb_3ch_table[idx];
+        return s_3ch_onehot_no_table[idx];
     }
-    return s_cascade_table[idx];
+    if (topo == RANGE_TOPO_2CH_CASCADE)
+    {
+        return s_2ch_cascade_table[idx];
+    }
+    return s_3ch_failsafe_table[idx];
 }
 
 static void write_physical_coils(uint8_t k1, uint8_t k2, uint8_t k3)
@@ -94,29 +116,38 @@ static coil_pattern_t compute_intermediate_pattern(coil_pattern_t cur, coil_patt
 {
     coil_pattern_t mid = tgt;
 
-    if (s_rc.topology == RANGE_TOPO_2CH_CASCADE)
+    if (s_rc.topology == RANGE_TOPO_3CH_FAILSAFE_MBB)
     {
-        /* Falling back to 20kV/LV: drop K1 first (immediate NC=20kV), then release K2 */
+        /*
+         * Make-Before-Break overlap: keep K1=0 (NC 20kV) if either state uses it,
+         * and keep K2=1 / K3=1 (NO 10kV / 5kV) while engaging incoming branch first.
+         */
+        mid.k1 = (uint8_t)(cur.k1 & tgt.k1);
+        mid.k2 = (uint8_t)(cur.k2 | tgt.k2);
+        mid.k3 = (uint8_t)(cur.k3 | tgt.k3);
+    }
+    else if (s_rc.topology == RANGE_TOPO_3CH_ONEHOT_NO)
+    {
+        /* MBB overlap for 3 all-NO relays: energize incoming before releasing outgoing */
+        mid.k1 = (uint8_t)(cur.k1 | tgt.k1);
+        mid.k2 = (uint8_t)(cur.k2 | tgt.k2);
+        mid.k3 = (uint8_t)(cur.k3 | tgt.k3);
+    }
+    else
+    {
+        /* 2xSPDT cascade: drop K1 first when falling back to 20kV, pre-set K2 when going to 5kV */
         if (cur.k1 != 0U && tgt.k1 == 0U && cur.k2 != tgt.k2)
         {
             mid.k1 = 0U;
             mid.k2 = cur.k2;
             mid.k3 = 0U;
         }
-        /* Stepping from 20kV (K1=0) to 5kV (K1=1, K2=1): pre-set K2 while K1 is on NC */
         else if (cur.k1 == 0U && tgt.k1 != 0U && cur.k2 == 0U && tgt.k2 != 0U)
         {
             mid.k1 = 0U;
             mid.k2 = 1U;
             mid.k3 = 0U;
         }
-    }
-    else
-    {
-        /* 3-channel MBB parallel mode: engage incoming relay before releasing outgoing */
-        mid.k1 = (uint8_t)(cur.k1 | tgt.k1);
-        mid.k2 = (uint8_t)(cur.k2 | tgt.k2);
-        mid.k3 = (uint8_t)(cur.k3 | tgt.k3);
     }
 
     return mid;
@@ -130,7 +161,7 @@ void RangeControl_Init(void)
     s_rc.state            = RANGE_STATE_INIT;
     s_rc.active_range     = RANGE_ID_LV_DIRECT;
     s_rc.target_range     = RANGE_ID_LV_DIRECT;
-    s_rc.topology         = RANGE_TOPO_2CH_CASCADE;
+    s_rc.topology         = RANGE_TOPO_3CH_FAILSAFE_MBB;
     s_rc.last_fault       = RANGE_FAULT_NONE;
     s_rc.range_epoch      = 1U;
     s_rc.dry_run          = 1U; /* Safe default: virtual simulation until hardware verified */
@@ -153,7 +184,8 @@ void RangeControl_SetConfig(uint8_t lv_test_allowed,
                             uint8_t dry_run,
                             range_topo_t topology)
 {
-    s_rc.topology       = topology;
+    s_rc.topology       = ((uint8_t)topology <= (uint8_t)RANGE_TOPO_2CH_CASCADE) ?
+                          topology : RANGE_TOPO_3CH_FAILSAFE_MBB;
     s_rc.table_verified = (table_verified != 0U) ? 1U : 0U;
 
     if (lv_test_allowed == 0U)

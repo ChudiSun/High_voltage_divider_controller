@@ -2,7 +2,7 @@
   ******************************************************************************
   * @file    range_control.h
   * @brief   Relay range-switching FSM (INIT->READY->SWITCHING->SETTLING->MEASURING->FAULT)
-  *          with dry_run simulation, PB0/PB1 (+PB15 aux) control, and ADC epoch sync.
+  *          with 3-relay MBB (PB0/PB1/PB15), dry_run simulation, and ADC epoch sync.
   ******************************************************************************
   */
 
@@ -15,14 +15,14 @@ extern "C" {
 
 #include <stdint.h>
 
-#define RANGE_DEFAULT_STEP_DELAY_MS  15U   /* Inter-relay stagger >= SRD operate/release time */
+#define RANGE_DEFAULT_STEP_DELAY_MS  15U   /* Inter-relay MBB overlap >= SRD operate/release time */
 #define RANGE_DEFAULT_SETTLE_MS      60U   /* LV bench settle time (increase to 350-500ms for RC tau=94ms) */
 #define RANGE_DEFAULT_COOLDOWN_MS    300U  /* Anti-chatter minimum dwell between switches */
 
 typedef enum {
     RANGE_STATE_INIT      = 0, /* Inhibited: physical relays OFF, awaiting LV test enable */
     RANGE_STATE_READY     = 1, /* Ready to accept validated range requests */
-    RANGE_STATE_SWITCHING = 2, /* Executing non-blocking multi-step coil sequence */
+    RANGE_STATE_SWITCHING = 2, /* Executing non-blocking multi-step MBB coil sequence */
     RANGE_STATE_SETTLING  = 3, /* Blanking contact bounce & RC settling; ADC flagged invalid */
     RANGE_STATE_MEASURING = 4, /* Active stable measurement locked to range_epoch */
     RANGE_STATE_FAULT     = 5  /* Latched fault: coils forced OFF (20 kV NC fail-safe) */
@@ -36,8 +36,12 @@ typedef enum {
 } range_id_t;
 
 typedef enum {
-    RANGE_TOPO_2CH_CASCADE   = 0, /* Default: K1(PB0) + K2(PB1) 2xSPDT cascade (K3 spare=0) */
-    RANGE_TOPO_3CH_MBB_SHUNT = 1  /* Optional: 3-relay MBB parallel shunt (PB0, PB1, PB15) */
+    /* Default 3-relay fail-safe MBB: K1(PB0).NC=20kV, K2(PB1).NO=10kV, K3(PB15).NO=5kV */
+    RANGE_TOPO_3CH_FAILSAFE_MBB = 0,
+    /* Optional 3-relay all-NO one-hot MBB: K1.NO=20kV, K2.NO=10kV, K3.NO=5kV (LV bench only) */
+    RANGE_TOPO_3CH_ONEHOT_NO    = 1,
+    /* Legacy 2-relay cascade: K1(PB0).NC=20kV, K1.NO->K2(PB1).COM, K2.NC=10kV, K2.NO=5kV */
+    RANGE_TOPO_2CH_CASCADE      = 2
 } range_topo_t;
 
 typedef enum {
@@ -61,9 +65,9 @@ typedef struct {
     uint8_t       lv_test_allowed;  /* 1=low-voltage test mode unlocked */
     uint8_t       table_verified;   /* 1=hardware truth table signed off */
     uint8_t       post_settle_drop; /* 1=discard first in-flight DMA block after settling */
-    uint8_t       k1_on;            /* PB0 state (COM-H: 1=3.3V ON, 0=0V OFF) */
-    uint8_t       k2_on;            /* PB1 state */
-    uint8_t       k3_on;            /* PB15 state (3rd relay / aux) */
+    uint8_t       k1_on;            /* PB0 state  (20 kV branch relay) */
+    uint8_t       k2_on;            /* PB1 state  (10 kV branch relay) */
+    uint8_t       k3_on;            /* PB15 state (5 kV branch relay) */
     uint16_t      step_delay_ms;
     uint16_t      settle_time_ms;
     uint16_t      cooldown_ms;

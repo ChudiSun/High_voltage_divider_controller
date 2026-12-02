@@ -62,6 +62,39 @@ static void copy_calib_snapshot(calib_cfg_t *dst)
     memcpy(dst, (const void *)&g_dbg_cal, sizeof(*dst));
 }
 
+static void fmt_u_fixed(char *dst, size_t dst_sz, float val, uint8_t decimals)
+{
+    uint32_t scale = 1U;
+    uint32_t scaled;
+    uint32_t ipart;
+    uint32_t fpart;
+
+    if (val < 0.0f)
+    {
+        val = 0.0f;
+    }
+    for (uint8_t i = 0U; i < decimals; i++)
+    {
+        scale *= 10U;
+    }
+    scaled = (uint32_t)(val * (float)scale + 0.5f);
+    ipart  = scaled / scale;
+    fpart  = scaled % scale;
+
+    if (decimals == 2U)
+    {
+        (void)snprintf(dst, dst_sz, "%lu.%02lu", (unsigned long)ipart, (unsigned long)fpart);
+    }
+    else if (decimals == 3U)
+    {
+        (void)snprintf(dst, dst_sz, "%lu.%03lu", (unsigned long)ipart, (unsigned long)fpart);
+    }
+    else
+    {
+        (void)snprintf(dst, dst_sz, "%lu.%04lu", (unsigned long)ipart, (unsigned long)fpart);
+    }
+}
+
 static void sync_range_watch_vars(void)
 {
     range_status_t rs;
@@ -100,11 +133,12 @@ static void print_range_banner(void)
 {
     range_status_t rs;
     RangeControl_GetStatus(&rs);
-    dbg_printf("[RC] st=%s rng=%s->%s ep=%lu mode=%s allow=%u tbl=%u K1/2/3=%u/%u/%u flt=%u\r\n",
+    dbg_printf("[RC] st=%s rng=%s->%s ep=%lu topo=%u mode=%s allow=%u tbl=%u K1/2/3=%u/%u/%u flt=%u\r\n",
                RangeControl_StateName(rs.state),
                RangeControl_RangeName(rs.active_range),
                RangeControl_RangeName(rs.target_range),
                (unsigned long)rs.range_epoch,
+               (unsigned)rs.topology,
                rs.dry_run ? "DRY" : "REAL",
                rs.lv_test_allowed,
                rs.table_verified,
@@ -115,7 +149,10 @@ static void print_range_banner(void)
 static void print_help(void)
 {
     calib_cfg_t cal;
+    char s_vref[16], s_gain[16];
     copy_calib_snapshot(&cal);
+    fmt_u_fixed(s_vref, sizeof(s_vref), cal.vref_v, 3U);
+    fmt_u_fixed(s_gain, sizeof(s_gain), cal.frontend_gain_a, 3U);
 
     dbg_printf("\r\n=== F103 ADC1+TIM3+DMA + RangeControl Console (USART2 115200 8N1) ===\r\n");
     dbg_printf("ADC Commands:\r\n");
@@ -125,8 +162,8 @@ static void print_help(void)
     dbg_printf("Range Commands:\r\n");
     dbg_printf("  t   : Toggle LV test allow (+table_ok in dry_run)  y : Toggle DRY/REAL GPIO\r\n");
     dbg_printf("  0/1/2/3 : Req LV / 5kV / 10kV / 20kV   x : Trigger FAULT   c : Clear FAULT\r\n");
-    dbg_printf("Config: Vref=%.3fV a=%.3f Fs=%uHz N=%u\r\n",
-               cal.vref_v, cal.frontend_gain_a, BSP_ADC_SAMPLE_RATE_HZ, BSP_ADC_BLOCK_LEN);
+    dbg_printf("Config: Vref=%sV a=%s Fs=%uHz N=%u\r\n",
+               s_vref, s_gain, BSP_ADC_SAMPLE_RATE_HZ, BSP_ADC_BLOCK_LEN);
     print_range_banner();
 }
 
@@ -134,7 +171,13 @@ static void print_result_line(const meas_result_t *res,
                               const bsp_adc_stats_t *st,
                               const range_status_t *rs)
 {
-    dbg_printf("[MEAS] seq=%lu %s st=%s/%s ep=%lu min=%u max=%u Vdc=%.4fV Vac=%.4fV f=%.2fHz Vout=%.4fV ovr=%lu flt=0x%04X ok=%u\r\n",
+    char s_vdc[16], s_vac[16], s_freq[16], s_vout[16];
+    fmt_u_fixed(s_vdc,  sizeof(s_vdc),  res->mean_adc_v,   4U);
+    fmt_u_fixed(s_vac,  sizeof(s_vac),  res->rms_adc_ac_v, 4U);
+    fmt_u_fixed(s_freq, sizeof(s_freq), res->freq_hz,      2U);
+    fmt_u_fixed(s_vout, sizeof(s_vout), res->rms_hv_v,     4U);
+
+    dbg_printf("[MEAS] seq=%lu %s st=%s/%s ep=%lu min=%u max=%u Vdc=%sV Vac=%sV f=%sHz Vout=%sV ovr=%lu flt=0x%04X ok=%u\r\n",
                (unsigned long)res->block_seq,
                (res->source == BSP_ADC_SRC_SIM) ? "SIM" : "ADC",
                RangeControl_StateName(rs->state),
@@ -142,10 +185,10 @@ static void print_result_line(const meas_result_t *res,
                (unsigned long)res->range_epoch,
                res->min_code,
                res->max_code,
-               res->mean_adc_v,
-               res->rms_adc_ac_v,
-               res->freq_hz,
-               res->rms_hv_v,
+               s_vdc,
+               s_vac,
+               s_freq,
+               s_vout,
                (unsigned long)st->overrun_cnt,
                res->fault_flags,
                res->valid);
@@ -154,13 +197,15 @@ static void print_result_line(const meas_result_t *res,
 static void dump_block_csv(const bsp_adc_block_t *blk)
 {
     calib_cfg_t cal;
+    char s_vref[16];
     copy_calib_snapshot(&cal);
+    fmt_u_fixed(s_vref, sizeof(s_vref), cal.vref_v, 3U);
 
-    dbg_printf("# CSV_START seq=%lu fs=%uHz n=%u vref=%.3fV ep=%lu rng=%u\r\n",
+    dbg_printf("# CSV_START seq=%lu fs=%uHz n=%u vref=%sV ep=%lu rng=%u\r\n",
                (unsigned long)blk->block_seq,
                BSP_ADC_SAMPLE_RATE_HZ,
                blk->len,
-               cal.vref_v,
+               s_vref,
                (unsigned long)blk->range_epoch,
                blk->cmd_range);
     dbg_printf("idx,code,mv\r\n");
@@ -453,8 +498,8 @@ static void process_watch_commands(void)
         g_dbg_rc_dry_run  != s_prev_dry_run  ||
         g_dbg_rc_topology != s_prev_topology)
     {
-        range_topo_t topo = (g_dbg_rc_topology != 0U) ?
-                            RANGE_TOPO_3CH_MBB_SHUNT : RANGE_TOPO_2CH_CASCADE;
+        range_topo_t topo = (g_dbg_rc_topology <= (uint8_t)RANGE_TOPO_2CH_CASCADE) ?
+                            (range_topo_t)g_dbg_rc_topology : RANGE_TOPO_3CH_FAILSAFE_MBB;
         RangeControl_SetConfig(g_dbg_rc_allow_lv, g_dbg_rc_table_ok, g_dbg_rc_dry_run, topo);
         sync_range_watch_vars();
     }
