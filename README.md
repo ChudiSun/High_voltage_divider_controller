@@ -54,7 +54,7 @@ High_voltage_divider/
 * **供电与触发规则**：
   * **`DC+` / `DC-`**：固定接 **外部独立 `3.3 V` 稳压电源**（**严禁接 5 V**，会过压损坏线圈；也不要从核心板 `3.3V` 脚取电以免大电流拉垮 `VDDA`），只将 `DC-` 与核心板 **`G (GND)`** 共地。
   * **触发跳线**：推荐固定插 **`COM — H`（高电平触发）**，`IN = 0 V` 释放（`COM–NC` 导通），`IN = 3.3 V` 吸合（`COM–NO` 导通）。
-  * **MCU 控制脚（预留）**：因模块本身工作在 `3.3 V` 无 5 V 倒灌风险，沿用原计划预留脚 **`PB0`（丝印 `B0`）与 `PB1`（丝印 `B1`）**；在软件 `range_control` 编写及真值表核准前暂不连线。
+  * **MCU 控制脚**：因模块本身工作在 `3.3 V` 无 5 V 倒灌风险，沿用原计划预留脚 **`PB0`（丝印 `B0`、`K1`）与 `PB1`（丝印 `B1`、`K2`）**，并预留第 3 路 **`PB15`（丝印 `B15`、`K3`）**；固件默认处于 **`dry_run = 1`**（虚拟仿真不输出电平），确认真值表并解锁后才会驱动物理 GPIO。
   * **三档 Fail-Safe 触点规划（2×SPDT 级联）**：`K1.COM` 接 `V_DIV`，`K1.NC → L20 (20 kV)`、`K1.NO → K2.COM`；`K2.NC → L10 (10 kV)`、`K2.NO → L5 (5 kV)`。线圈全释放（掉电/复位）时默认回落至最安全的 `20 kV` 档。
 
 ---
@@ -81,13 +81,19 @@ High_voltage_divider/
 ### 4. 双通道调试机制（`adc_debug.c`）—— **已实现**
 1. **Keil `Watch 1` 在线调试（无需串口模块即可用）**：
    * 进入 Debug 运行后勾选 **`View -> Periodic Window Update`**，右键取消勾选 `Hexadecimal Display`。
-   * **观测变量**：`g_dbg_last_meas`（实时结果含 `freq_hz`）、`g_dbg_adc_stats`（DMA 统计与 `vdda_vrefint_mv`）、`g_dbg_cycle_preview[40]`（1 个 50 Hz 周期码值）、`g_dbg_sim_sine`、`g_dbg_sim_clipped`、`g_dbg_live_tick_ms`。
-   * **交互控制**：`g_dbg_cal`（可实时改 `vref_v` 实测值或开关 `check_bias_drift`）、`g_dbg_cmd_vrefint`、`g_dbg_cmd_sim`、`g_dbg_cmd_pause`、`g_dbg_cmd_reset_stats`（写 `1` 触发）。
+   * **观测变量**：`g_dbg_last_meas`（实时结果含 `freq_hz`）、`g_dbg_adc_stats`（DMA 统计与 `vdda_vrefint_mv`）、`g_dbg_range_status`（继电器状态机、`epoch`、`dry_run`、`K1/K2/K3`、动作计数）、`g_dbg_cycle_preview[40]`（1 个 50 Hz 周期码值）、`g_dbg_sim_sine`、`g_dbg_sim_clipped`、`g_dbg_live_tick_ms`。
+   * **ADC 交互控制**：`g_dbg_cal`（改 `vref_v` 或开关 `check_bias_drift`）、`g_dbg_cmd_vrefint`、`g_dbg_cmd_sim`、`g_dbg_cmd_pause`、`g_dbg_cmd_reset_stats`（写 `1` 触发）。
+   * **继电器切换控制**：`g_dbg_rc_allow_lv`（写 `1` 解锁 `INIT→READY`）、`g_dbg_rc_table_ok`（写 `1` 签核真值表）、`g_dbg_rc_dry_run`（`1=干跑`，`0=物理驱动`）、`g_dbg_rc_req_range`（写 `0/1/2/3` 或 `5/10/20` 切档）、`g_dbg_rc_fault_test` / `g_dbg_rc_clear_fault`。
 2. **`USART2` 串口控制台（`115200 8N1`，需 USB 转 TTL）**：
-   * 支持单字符指令：`h`/`?` 帮助、`m` 切换输出速率（1 Hz / 0.2 s / 静音）、`d` 导出 400 点原始 CSV（`idx,code,mv`）、`s` 运行 `SIM` 自检、`b` 开关偏置检查、`v` 测 `VREFINT`、`p` 暂停/恢复、`r` 清零计数。
+   * **ADC 指令**：`h`/`?` 帮助、`m` 切换速率（1 Hz / 0.2 s / 静音）、`d` 导出 400 点 CSV、`s` `SIM` 自检、`b` 开关偏置检查、`v` 测 `VREFINT`、`p` 暂停/恢复、`r` 清零计数。
+   * **切档指令**：`t` 解锁/锁定低压测试、`y` 切换 `DRY`/`REAL GPIO`、`0/1/2/3` 请求切 `LV/5kV/10kV/20kV`、`x` 注入故障回落 `20kV NC`、`c` 清除故障。
 
-### 5. 待接入模块（已定案、待编码/联调）
-* **`range_control` 继电器档位状态机（M5）**：表驱动 + `dry_run` 干跑 + 非阻塞状态机（`INIT → READY → SWITCHING → SETTLING → MEASURING → FAULT`），上电先写不动作电平再配置 `PB0`/`PB1`，切档期间通过 `BSP_ADC_SetRangeContext()` 与 `BSP_ADC_FlushPending()` 丢弃过渡块。待确认继电器通道数与 `COM-H` 悬空释放测试后实现。
+### 5. 继电器档位控制状态机（`range_control.c`）—— **已实现**
+* **6 状态非阻塞状态机**：`INIT → READY → SWITCHING → SETTLING → MEASURING → FAULT`，不阻塞 `BSP_ADC_PollBlock()`。
+* **双重安全门禁与防毛刺**：`gpio.c` 先预置 `PB0/PB1/PB15` 为低电平（`COM-H` 不动作）再配 `GPIO_SPEED_FREQ_LOW`；默认 `dry_run = 1` 且未签核 `table_verified` 时禁止驱动物理 GPIO；支持 `2×SPDT` 级联分步切档（先放 `K1` 回 `20 kV NC` 或先预置 `K2` 再吸 `K1`）以及可选 `3` 路 `MBB` 并联模式；记录 `coil_ops[3]` 触点寿命计数。
+* **DMA `epoch` 丢块联动**：切档时立即置 `settling = 1`（`valid = 0`），`SETTLING` 到期退出时调用 `BSP_ADC_FlushPending()` 并强制丢弃首块跨越边界的在途半缓冲。
+
+### 6. 待接入模块（M4）
 * **`hmi` 串口屏通信模块（M4）**：基于 `USART1`（9600/115200）的 256 B 环形缓冲、淘晶驰 `65` 触摸弹起事件解析与限频非阻塞刷新。
 
 ---
@@ -109,4 +115,4 @@ Get-Content $log; Remove-Item $log -Force
 打开 `divider/divider.ioc` 重新生成代码时（需 CubeMX `>= 6.16.1` 与 `STM32Cube FW_F1 V1.8.7`），请确认：
 1. `MX_DMA_Init()` 排在 `MX_ADC1_Init()` 之前；
 2. 保留 `/* USER CODE BEGIN ... */` 代码段；
-3. Keil 工程继续包含 `bsp_adc.c`、`measurement.c`、`adc_debug.c`。
+3. Keil 工程继续包含 `bsp_adc.c`、`measurement.c`、`range_control.c`、`adc_debug.c`。

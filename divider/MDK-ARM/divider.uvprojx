@@ -435,6 +435,11 @@
               <FilePath>../Core/Src/adc_debug.c</FilePath>
             </File>
             <File>
+              <FileName>range_control.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/range_control.c</FilePath>
+            </File>
+            <File>
               <FileName>usart.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Core/Src/usart.c</FilePath>

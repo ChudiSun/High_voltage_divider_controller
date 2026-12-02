@@ -36,8 +36,9 @@ void MX_GPIO_Init(void)
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
-  /* Configure GPIO pin Output Level */
+  /* Configure GPIO pin Output Level BEFORE GPIO mode init (anti-glitch!) */
   HAL_GPIO_WritePin(LED_STATUS_GPIO_Port, LED_STATUS_Pin, GPIO_PIN_SET);
+  HAL_GPIO_WritePin(GPIOB, RELAY_K1_Pin | RELAY_K2_Pin | RELAY_K3_Pin, RELAY_INACTIVE_PIN_STATE);
   HAL_GPIO_WritePin(DBG_TIMING_GPIO_Port, DBG_TIMING_Pin, GPIO_PIN_RESET);
 
   /* Configure GPIO pin : PC13 (LED_STATUS) */
@@ -46,6 +47,14 @@ void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(LED_STATUS_GPIO_Port, &GPIO_InitStruct);
+
+  /* Configure GPIO pins : PB0 (RELAY_K1), PB1 (RELAY_K2), PB15 (RELAY_K3)
+     AN4899: use LOW speed (2 MHz) to minimize dv/dt coupling into ADC1_IN0 */
+  GPIO_InitStruct.Pin = RELAY_K1_Pin | RELAY_K2_Pin | RELAY_K3_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
   /* Configure GPIO pin : PB12 (DBG_TIMING) */
   GPIO_InitStruct.Pin = DBG_TIMING_Pin;

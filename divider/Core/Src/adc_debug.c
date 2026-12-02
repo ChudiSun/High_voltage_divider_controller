@@ -13,7 +13,8 @@
 #include <string.h>
 
 #define DBG_RX_QUEUE_SIZE 16U
-#define DBG_LOG_BUF_SIZE  192U
+#define DBG_LOG_BUF_SIZE  224U
+#define DBG_RC_REQ_IDLE   0xFFU
 
 /* Global symbols exported for Keil Watch 1 (Periodic Window Update) */
 volatile meas_result_t   g_dbg_last_meas;
@@ -21,12 +22,21 @@ volatile meas_result_t   g_dbg_sim_sine;
 volatile meas_result_t   g_dbg_sim_clipped;
 volatile bsp_adc_stats_t g_dbg_adc_stats;
 volatile calib_cfg_t     g_dbg_cal;
+volatile range_status_t  g_dbg_range_status;
 volatile uint16_t        g_dbg_cycle_preview[DBG_CYCLE_PREVIEW_LEN];
 volatile uint32_t        g_dbg_live_tick_ms    = 0U;
 volatile uint8_t         g_dbg_cmd_sim         = 0U;
 volatile uint8_t         g_dbg_cmd_vrefint     = 0U;
 volatile uint8_t         g_dbg_cmd_pause       = 0U;
 volatile uint8_t         g_dbg_cmd_reset_stats = 0U;
+
+volatile uint8_t         g_dbg_rc_allow_lv     = 0U;
+volatile uint8_t         g_dbg_rc_table_ok     = 0U;
+volatile uint8_t         g_dbg_rc_dry_run      = 1U;
+volatile uint8_t         g_dbg_rc_topology     = 0U;
+volatile uint8_t         g_dbg_rc_req_range    = DBG_RC_REQ_IDLE;
+volatile uint8_t         g_dbg_rc_clear_fault  = 0U;
+volatile uint8_t         g_dbg_rc_fault_test   = 0U;
 
 static uint16_t s_sim_buf[BSP_ADC_BLOCK_LEN];
 
@@ -42,9 +52,31 @@ static uint32_t s_last_led_ms   = 0U;
 static uint32_t s_last_blk_ms   = 0U;
 static uint8_t  s_fault_latched = 0U;
 
+static uint8_t s_prev_allow_lv  = 0U;
+static uint8_t s_prev_table_ok  = 0U;
+static uint8_t s_prev_dry_run   = 1U;
+static uint8_t s_prev_topology  = 0U;
+
 static void copy_calib_snapshot(calib_cfg_t *dst)
 {
     memcpy(dst, (const void *)&g_dbg_cal, sizeof(*dst));
+}
+
+static void sync_range_watch_vars(void)
+{
+    range_status_t rs;
+    RangeControl_GetStatus(&rs);
+    memcpy((void *)&g_dbg_range_status, &rs, sizeof(rs));
+
+    g_dbg_rc_allow_lv = rs.lv_test_allowed;
+    g_dbg_rc_table_ok = rs.table_verified;
+    g_dbg_rc_dry_run  = rs.dry_run;
+    g_dbg_rc_topology = (uint8_t)rs.topology;
+
+    s_prev_allow_lv = g_dbg_rc_allow_lv;
+    s_prev_table_ok = g_dbg_rc_table_ok;
+    s_prev_dry_run  = g_dbg_rc_dry_run;
+    s_prev_topology = g_dbg_rc_topology;
 }
 
 static void dbg_printf(const char *fmt, ...)
@@ -64,40 +96,56 @@ static void dbg_printf(const char *fmt, ...)
     }
 }
 
+static void print_range_banner(void)
+{
+    range_status_t rs;
+    RangeControl_GetStatus(&rs);
+    dbg_printf("[RC] st=%s rng=%s->%s ep=%lu mode=%s allow=%u tbl=%u K1/2/3=%u/%u/%u flt=%u\r\n",
+               RangeControl_StateName(rs.state),
+               RangeControl_RangeName(rs.active_range),
+               RangeControl_RangeName(rs.target_range),
+               (unsigned long)rs.range_epoch,
+               rs.dry_run ? "DRY" : "REAL",
+               rs.lv_test_allowed,
+               rs.table_verified,
+               rs.k1_on, rs.k2_on, rs.k3_on,
+               (unsigned)rs.last_fault);
+}
+
 static void print_help(void)
 {
     calib_cfg_t cal;
     copy_calib_snapshot(&cal);
 
-    dbg_printf("\r\n=== F103 ADC1+TIM3+DMA Debug Console (USART2 115200 8N1) ===\r\n");
-    dbg_printf("Commands:\r\n");
-    dbg_printf("  h / ? : Show this help & calibration config\r\n");
-    dbg_printf("  m     : Cycle log rate (1Hz -> 5Hz(0.2s) -> Muted)\r\n");
-    dbg_printf("  d     : Dump next 400-pt block as CSV (idx,code,mv)\r\n");
-    dbg_printf("  s     : Run SIM software-injection test (50Hz 2Vpp + Clipped)\r\n");
-    dbg_printf("  b     : Toggle 1.65V bias-drift check (currently %s)\r\n",
+    dbg_printf("\r\n=== F103 ADC1+TIM3+DMA + RangeControl Console (USART2 115200 8N1) ===\r\n");
+    dbg_printf("ADC Commands:\r\n");
+    dbg_printf("  h/? : Help   m : Log rate   d : Dump CSV   s : SIM test\r\n");
+    dbg_printf("  b   : Bias check (%s)   v : VREFINT   p : Pause/Resume   r : Reset stats\r\n",
                cal.check_bias_drift ? "ON" : "OFF");
-    dbg_printf("  v     : Measure internal VREFINT (Ch17) -> estimate VDDA\r\n");
-    dbg_printf("  p     : Pause / Resume TIM3+ADC1+DMA\r\n");
-    dbg_printf("  r     : Reset DMA stats & counters\r\n");
-    dbg_printf("Config: Vref=%.3fV a=%.3f K0=%.3f Fs=%uHz N=%u\r\n",
-               cal.vref_v, cal.frontend_gain_a, cal.k_range[0],
-               BSP_ADC_SAMPLE_RATE_HZ, BSP_ADC_BLOCK_LEN);
+    dbg_printf("Range Commands:\r\n");
+    dbg_printf("  t   : Toggle LV test allow (+table_ok in dry_run)  y : Toggle DRY/REAL GPIO\r\n");
+    dbg_printf("  0/1/2/3 : Req LV / 5kV / 10kV / 20kV   x : Trigger FAULT   c : Clear FAULT\r\n");
+    dbg_printf("Config: Vref=%.3fV a=%.3f Fs=%uHz N=%u\r\n",
+               cal.vref_v, cal.frontend_gain_a, BSP_ADC_SAMPLE_RATE_HZ, BSP_ADC_BLOCK_LEN);
+    print_range_banner();
 }
 
-static void print_result_line(const meas_result_t *res, const bsp_adc_stats_t *st)
+static void print_result_line(const meas_result_t *res,
+                              const bsp_adc_stats_t *st,
+                              const range_status_t *rs)
 {
-    dbg_printf("[MEAS] seq=%lu src=%s min=%u max=%u mean=%.1f Vdc=%.4fV Vac=%.4fV f=%.2fHz Vout=%.4fV clip=%u ovr=%lu flt=0x%04X ok=%u\r\n",
+    dbg_printf("[MEAS] seq=%lu %s st=%s/%s ep=%lu min=%u max=%u Vdc=%.4fV Vac=%.4fV f=%.2fHz Vout=%.4fV ovr=%lu flt=0x%04X ok=%u\r\n",
                (unsigned long)res->block_seq,
                (res->source == BSP_ADC_SRC_SIM) ? "SIM" : "ADC",
+               RangeControl_StateName(rs->state),
+               RangeControl_RangeName(rs->active_range),
+               (unsigned long)res->range_epoch,
                res->min_code,
                res->max_code,
-               res->mean_code,
                res->mean_adc_v,
                res->rms_adc_ac_v,
                res->freq_hz,
                res->rms_hv_v,
-               res->clip_cnt,
                (unsigned long)st->overrun_cnt,
                res->fault_flags,
                res->valid);
@@ -108,11 +156,13 @@ static void dump_block_csv(const bsp_adc_block_t *blk)
     calib_cfg_t cal;
     copy_calib_snapshot(&cal);
 
-    dbg_printf("# CSV_START seq=%lu fs=%uHz n=%u vref=%.3fV\r\n",
+    dbg_printf("# CSV_START seq=%lu fs=%uHz n=%u vref=%.3fV ep=%lu rng=%u\r\n",
                (unsigned long)blk->block_seq,
                BSP_ADC_SAMPLE_RATE_HZ,
                blk->len,
-               cal.vref_v);
+               cal.vref_v,
+               (unsigned long)blk->range_epoch,
+               blk->cmd_range);
     dbg_printf("idx,code,mv\r\n");
 
     for (uint16_t i = 0U; i < blk->len; i++)
@@ -135,10 +185,12 @@ static void run_sim_self_test(uint8_t print_uart)
     bsp_adc_block_t sim_blk;
     meas_result_t res;
     bsp_adc_stats_t st;
+    range_status_t rs;
     calib_cfg_t cal;
 
     copy_calib_snapshot(&cal);
     BSP_ADC_GetStats(&st);
+    RangeControl_GetStatus(&rs);
 
     /* Case 1: 50 Hz, 2.0 Vpp, +1.65 V bias -> expected Vac_rms ~ 0.7071 V */
     Measurement_GenerateSimSine(s_sim_buf, BSP_ADC_BLOCK_LEN,
@@ -155,7 +207,7 @@ static void run_sim_self_test(uint8_t print_uart)
     if (print_uart != 0U)
     {
         dbg_printf("[SIM1 50Hz 2Vpp] exp_Vac=0.7071V -> ");
-        print_result_line(&res, &st);
+        print_result_line(&res, &st, &rs);
     }
 
     /* Case 2: Clipped waveform -> expected fault=FAULT_CLIPPING(0x0002), valid=0 */
@@ -166,7 +218,22 @@ static void run_sim_self_test(uint8_t print_uart)
     if (print_uart != 0U)
     {
         dbg_printf("[SIM2 Clipped]   exp_flt=0x0002 -> ");
-        print_result_line(&res, &st);
+        print_result_line(&res, &st, &rs);
+    }
+}
+
+static uint8_t decode_watch_range_code(uint8_t code, range_id_t *out_range)
+{
+    switch (code)
+    {
+    case 0U: *out_range = RANGE_ID_LV_DIRECT; return 1U;
+    case 1U:
+    case 5U: *out_range = RANGE_ID_5KV;       return 1U;
+    case 2U:
+    case 10U: *out_range = RANGE_ID_10KV;     return 1U;
+    case 3U:
+    case 20U: *out_range = RANGE_ID_20KV;     return 1U;
+    default: return 0U;
     }
 }
 
@@ -184,6 +251,7 @@ static uint8_t pop_rx_cmd(uint8_t *cmd_out)
 static void handle_command(uint8_t cmd)
 {
     bsp_adc_stats_t st;
+    range_status_t rs;
     uint16_t vdda_mv = 0U;
 
     switch (cmd)
@@ -266,6 +334,71 @@ static void handle_command(uint8_t cmd)
         dbg_printf("[CMD] Stats reset\r\n");
         break;
 
+    case 't':
+    case 'T':
+        RangeControl_GetStatus(&rs);
+        if (rs.lv_test_allowed == 0U)
+        {
+            RangeControl_SetConfig(1U, 1U, rs.dry_run, rs.topology);
+        }
+        else
+        {
+            RangeControl_SetConfig(0U, rs.table_verified, 1U, rs.topology);
+        }
+        sync_range_watch_vars();
+        print_range_banner();
+        break;
+
+    case 'y':
+    case 'Y':
+        RangeControl_GetStatus(&rs);
+        if (rs.lv_test_allowed == 0U || rs.table_verified == 0U)
+        {
+            dbg_printf("[RC] Refused REAL GPIO: enable LV test ('t') and verify table first\r\n");
+        }
+        else
+        {
+            RangeControl_SetConfig(rs.lv_test_allowed, rs.table_verified,
+                                   (rs.dry_run == 0U) ? 1U : 0U, rs.topology);
+            sync_range_watch_vars();
+            print_range_banner();
+        }
+        break;
+
+    case '0':
+    case '1':
+    case '2':
+    case '3':
+        if (RangeControl_RequestRange((range_id_t)(cmd - '0')) != 0U)
+        {
+            dbg_printf("[RC] Accepted switch -> %s\r\n",
+                       RangeControl_RangeName((range_id_t)(cmd - '0')));
+        }
+        else
+        {
+            RangeControl_GetStatus(&rs);
+            dbg_printf("[RC] Rejected switch -> %s (flt=%u st=%s)\r\n",
+                       RangeControl_RangeName((range_id_t)(cmd - '0')),
+                       (unsigned)rs.last_fault,
+                       RangeControl_StateName(rs.state));
+        }
+        sync_range_watch_vars();
+        break;
+
+    case 'x':
+    case 'X':
+        RangeControl_TriggerFault(RANGE_FAULT_MANUAL_TEST);
+        sync_range_watch_vars();
+        print_range_banner();
+        break;
+
+    case 'c':
+    case 'C':
+        RangeControl_ClearFault();
+        sync_range_watch_vars();
+        print_range_banner();
+        break;
+
     case '\r':
     case '\n':
         break;
@@ -280,6 +413,7 @@ static void process_watch_commands(void)
 {
     bsp_adc_stats_t st;
     uint16_t vdda_mv = 0U;
+    range_id_t req_r;
 
     if (g_dbg_cmd_sim != 0U)
     {
@@ -312,6 +446,44 @@ static void process_watch_commands(void)
             s_last_blk_ms = HAL_GetTick();
         }
     }
+
+    /* Range control Watch 1 config changes */
+    if (g_dbg_rc_allow_lv != s_prev_allow_lv ||
+        g_dbg_rc_table_ok != s_prev_table_ok ||
+        g_dbg_rc_dry_run  != s_prev_dry_run  ||
+        g_dbg_rc_topology != s_prev_topology)
+    {
+        range_topo_t topo = (g_dbg_rc_topology != 0U) ?
+                            RANGE_TOPO_3CH_MBB_SHUNT : RANGE_TOPO_2CH_CASCADE;
+        RangeControl_SetConfig(g_dbg_rc_allow_lv, g_dbg_rc_table_ok, g_dbg_rc_dry_run, topo);
+        sync_range_watch_vars();
+    }
+
+    if (g_dbg_rc_fault_test != 0U)
+    {
+        g_dbg_rc_fault_test = 0U;
+        RangeControl_TriggerFault(RANGE_FAULT_MANUAL_TEST);
+    }
+
+    if (g_dbg_rc_clear_fault != 0U)
+    {
+        g_dbg_rc_clear_fault = 0U;
+        RangeControl_ClearFault();
+    }
+
+    if (g_dbg_rc_req_range != DBG_RC_REQ_IDLE)
+    {
+        uint8_t raw_req = g_dbg_rc_req_range;
+        g_dbg_rc_req_range = DBG_RC_REQ_IDLE;
+        if (decode_watch_range_code(raw_req, &req_r) != 0U)
+        {
+            (void)RangeControl_RequestRange(req_r);
+        }
+        else
+        {
+            RangeControl_TriggerFault(RANGE_FAULT_INVALID_REQ);
+        }
+    }
 }
 
 void ADC_Debug_Init(void)
@@ -326,6 +498,8 @@ void ADC_Debug_Init(void)
     memset((void *)g_dbg_cycle_preview, 0, sizeof(g_dbg_cycle_preview));
 
     BSP_ADC_Init();
+    RangeControl_Init();
+    sync_range_watch_vars();
 
     if (BSP_ADC_MeasureVrefintMv(&boot_vdda_mv) == HAL_OK)
     {
@@ -344,9 +518,9 @@ void ADC_Debug_Init(void)
     BSP_ADC_GetStats(&st);
     memcpy((void *)&g_dbg_adc_stats, &st, sizeof(st));
 
-    s_last_print_ms = HAL_GetTick();
-    s_last_led_ms   = s_last_print_ms;
-    s_last_blk_ms   = s_last_print_ms;
+    s_last_print_ms    = HAL_GetTick();
+    s_last_led_ms      = s_last_print_ms;
+    s_last_blk_ms      = s_last_print_ms;
     g_dbg_live_tick_ms = s_last_print_ms;
 
     print_help();
@@ -359,6 +533,7 @@ void ADC_Debug_Task(void)
     bsp_adc_block_t blk;
     meas_result_t res;
     bsp_adc_stats_t st;
+    range_status_t rs;
     calib_cfg_t cal;
     uint32_t now_ms = HAL_GetTick();
 
@@ -370,14 +545,28 @@ void ADC_Debug_Task(void)
     }
 
     process_watch_commands();
+    RangeControl_Task();
+    RangeControl_GetStatus(&rs);
+    memcpy((void *)&g_dbg_range_status, &rs, sizeof(rs));
 
     if (BSP_ADC_PollBlock(&blk) != 0U)
     {
         s_last_blk_ms = now_ms;
         BSP_ADC_GetStats(&st);
         copy_calib_snapshot(&cal);
-        Measurement_ProcessBlock(&blk, &cal, 0U, &res);
-        s_fault_latched = (res.valid == 0U) ? 1U : 0U;
+
+        Measurement_ProcessBlock(&blk, &cal, RangeControl_GetEpoch(), &res);
+
+        /* Discard first in-flight block after SETTLING or any non-measuring range state */
+        if (RangeControl_ConsumePostSettleDrop() != 0U ||
+            RangeControl_IsMeasurementWindowValid() == 0U)
+        {
+            res.fault_flags |= FAULT_EPOCH_MISMATCH;
+            res.rms_hv_v     = 0.0f;
+            res.valid        = 0U;
+        }
+
+        s_fault_latched = (res.valid == 0U || rs.state == RANGE_STATE_FAULT) ? 1U : 0U;
 
         memcpy((void *)&g_dbg_last_meas, &res, sizeof(res));
         memcpy((void *)&g_dbg_adc_stats, &st, sizeof(st));
@@ -395,7 +584,7 @@ void ADC_Debug_Task(void)
                  (s_stream_mode == 1U && (now_ms - s_last_print_ms) >= 950U))
         {
             s_last_print_ms = now_ms;
-            print_result_line(&res, &st);
+            print_result_line(&res, &st, &rs);
         }
     }
     else
@@ -417,8 +606,8 @@ void ADC_Debug_Task(void)
         }
     }
 
-    /* Heartbeat LED (PC13): 500 ms normal, 100 ms fault */
-    uint32_t led_period = (s_fault_latched != 0U) ? 100U : 500U;
+    /* Heartbeat LED (PC13): 500 ms normal, 100 ms fault/settling */
+    uint32_t led_period = (s_fault_latched != 0U || rs.state == RANGE_STATE_FAULT) ? 100U : 500U;
     if ((now_ms - s_last_led_ms) >= led_period)
     {
         s_last_led_ms = now_ms;
